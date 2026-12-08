@@ -4,9 +4,28 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/consul/api"
 )
+
+func TestNextReRegisterBackoff(t *testing.T) {
+	tests := []struct {
+		current time.Duration
+		want    time.Duration
+	}{
+		{current: time.Second, want: 2 * time.Second},
+		{current: 2 * time.Second, want: 4 * time.Second},
+		{current: 16 * time.Second, want: 30 * time.Second},
+		{current: 30 * time.Second, want: 30 * time.Second},
+	}
+
+	for _, tt := range tests {
+		if got := nextReRegisterBackoff(tt.current); got != tt.want {
+			t.Fatalf("nextReRegisterBackoff(%v) = %v, want %v", tt.current, got, tt.want)
+		}
+	}
+}
 
 func TestIsCheckMissing(t *testing.T) {
 	tests := []struct {

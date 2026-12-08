@@ -74,16 +74,18 @@ func RegisterService(listenOn string, c Conf) error {
 	}
 	// routine to update ttl
 	go func() {
-		const reRegisterMinInterval = 5 * time.Second
 		ticker := time.NewTicker(ttlTicker)
 		defer ticker.Stop()
 
-		var lastReRegister time.Time
+		reRegisterBackoff := reRegisterInitialBackoff
+		var nextReRegister time.Time
 		for {
 			<-ticker.C
 			err := client.Agent().UpdateTTL(serviceID, "", "passing")
 			logx.Info("update ttl")
 			if err == nil {
+				reRegisterBackoff = reRegisterInitialBackoff
+				nextReRegister = time.Time{}
 				continue
 			}
 
@@ -94,14 +96,17 @@ func RegisterService(listenOn string, c Conf) error {
 			// Consul may deregister the service when its TTL check stays critical
 			// longer than DeregisterCriticalServiceAfter. Re-register the service
 			// (including its checks) so the instance can recover without a restart.
-			if time.Since(lastReRegister) < reRegisterMinInterval {
+			if time.Now().Before(nextReRegister) {
 				continue
 			}
-			lastReRegister = time.Now()
 			if registerErr := client.Agent().ServiceRegister(reg); registerErr != nil {
-				logx.Errorf("re-register service after ttl check lost failed: %v", registerErr)
+				logx.Errorf("re-register service after ttl check lost failed: %v (retry in %s)", registerErr, reRegisterBackoff)
+				nextReRegister = time.Now().Add(reRegisterBackoff)
+				reRegisterBackoff = nextReRegisterBackoff(reRegisterBackoff)
 				continue
 			}
+			reRegisterBackoff = reRegisterInitialBackoff
+			nextReRegister = time.Time{}
 			logx.Infof("re-registered service after ttl check lost: %s", serviceID)
 		}
 	}()
@@ -115,6 +120,19 @@ func RegisterService(listenOn string, c Conf) error {
 	})
 
 	return nil
+}
+
+const (
+	reRegisterInitialBackoff = time.Second
+	reRegisterMaxBackoff     = 30 * time.Second
+)
+
+func nextReRegisterBackoff(current time.Duration) time.Duration {
+	next := current * 2
+	if next > reRegisterMaxBackoff {
+		return reRegisterMaxBackoff
+	}
+	return next
 }
 
 func isCheckMissing(err error) bool {
