@@ -1,8 +1,10 @@
 package consul
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -72,15 +74,35 @@ func RegisterService(listenOn string, c Conf) error {
 	}
 	// routine to update ttl
 	go func() {
+		const reRegisterMinInterval = 5 * time.Second
 		ticker := time.NewTicker(ttlTicker)
 		defer ticker.Stop()
+
+		var lastReRegister time.Time
 		for {
 			<-ticker.C
-			err = client.Agent().UpdateTTL(serviceID, "", "passing")
+			err := client.Agent().UpdateTTL(serviceID, "", "passing")
 			logx.Info("update ttl")
-			if err != nil {
-				logx.Infof("update ttl of service error: %v", err.Error())
+			if err == nil {
+				continue
 			}
+
+			logx.Errorf("update ttl of service error: %v", err)
+			if !isCheckMissing(err) {
+				continue
+			}
+			// Consul may deregister the service when its TTL check stays critical
+			// longer than DeregisterCriticalServiceAfter. Re-register the service
+			// (including its checks) so the instance can recover without a restart.
+			if time.Since(lastReRegister) < reRegisterMinInterval {
+				continue
+			}
+			lastReRegister = time.Now()
+			if registerErr := client.Agent().ServiceRegister(reg); registerErr != nil {
+				logx.Errorf("re-register service after ttl check lost failed: %v", registerErr)
+				continue
+			}
+			logx.Infof("re-registered service after ttl check lost: %s", serviceID)
 		}
 	}()
 	// consul deregister
@@ -93,6 +115,26 @@ func RegisterService(listenOn string, c Conf) error {
 	})
 
 	return nil
+}
+
+func isCheckMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	var statusErr api.StatusError
+	if errors.As(err, &statusErr) && statusErr.Code == http.StatusNotFound {
+		return true
+	}
+	var statusErrPtr *api.StatusError
+	if errors.As(err, &statusErrPtr) && statusErrPtr != nil && statusErrPtr.Code == http.StatusNotFound {
+		return true
+	}
+
+	msg := err.Error()
+	return strings.Contains(msg, "Unknown check ID") ||
+		strings.Contains(msg, "does not have associated TTL") ||
+		strings.Contains(msg, "Unknown service ID")
 }
 
 func figureOutListenOn(listenOn string) string {

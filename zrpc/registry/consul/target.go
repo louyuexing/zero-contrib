@@ -78,8 +78,17 @@ func (t *target) consulConfig() *api.Config {
 		creds.Username = t.User
 	}
 	// custom http.Client
+	// Consul blocking queries use WaitTime; without an explicit timeout a
+	// stalled request can block the resolver goroutine indefinitely.
+	timeout := t.Timeout
+	if timeout <= 0 {
+		timeout = t.Wait + 10*time.Second
+		if timeout < 30*time.Second {
+			timeout = 30 * time.Second
+		}
+	}
 	c := &http.Client{
-		Timeout: t.Timeout,
+		Timeout: timeout,
 	}
 	return &api.Config{
 		Address:    t.Addr,
